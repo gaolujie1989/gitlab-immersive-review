@@ -1,0 +1,167 @@
+import { expect, test, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+
+const origin = 'https://git.example';
+const merge = '/gitlab/group/repo/-/merge_requests/7';
+const base = 'a'.repeat(40);
+const head = 'b'.repeat(40);
+const bundle = readFileSync('dist/gitlab-review.user.js', 'utf8');
+const rows = [
+  { file_hash: 'modified', old_path: 'src/a.ts', new_path: 'src/a.ts', added_lines: 1, removed_lines: 1 },
+  { file_hash: 'added', old_path: 'src/add.ts', new_path: 'src/add.ts', new_file: true },
+  { file_hash: 'deleted', old_path: 'docs/del.md', new_path: 'docs/del.md', deleted_file: true },
+  { file_hash: 'rename', old_path: 'src/old.ts', new_path: 'src/new.ts', renamed_file: true },
+];
+const app = {
+  mr_path: merge, diff_files_endpoint: merge + '/diff_files_metadata?diff_id=21',
+  diff_view_type: 'inline', source_project_default_url: origin + '/gitlab/group/repo.git',
+  versions: { source_versions: [{ id: 21, base_sha: base, head_sha: head, selected: true }],
+    target_versions: [{ id: 21, selected: true, is_base: true }] },
+};
+
+async function setup(page: Page, search = '', options: { truncated?: boolean; classic?: boolean } = {}) {
+  const requests: string[] = [];
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      GM_getValue: (key: string) => JSON.parse(localStorage.getItem(key) ?? 'null'),
+      GM_setValue: (key: string, value: unknown) => localStorage.setItem(key, JSON.stringify(value)),
+      GM_addStyle: (css: string) => {
+        const style = document.createElement('style');
+        style.textContent = css;
+        document.head.append(style);
+      },
+    });
+  });
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    requests.push(url.pathname);
+    if (url.pathname === merge + '/diffs' || url.pathname === merge) {
+      const root = options.classic
+        ? '<div id="diffs" class="diffs tab-pane">'
+        : '<article class="rd-app" data-rapid-diffs data-app-data=\'' + JSON.stringify(app) + '\'>';
+      const files = rows.map((file) => {
+        const open = options.classic
+          ? '<div class="diff-file" id="' + file.file_hash + '" data-path="' + file.new_path + '">'
+          : '<diff-file id="' + file.file_hash + '" data-file-data=\'' + JSON.stringify(file) + '\'>';
+        return open + '<div data-virtual="text_inline"><textarea aria-label="原生评论"></textarea><p>native diff</p></div>'
+          + (options.classic ? '</div>' : '</diff-file>');
+      }).join('');
+      await route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body
+        data-page="projects:merge_requests:diffs" data-project-full-path="group/repo" data-project-id="15">
+        <main id="content-body" style="contain: layout; overflow: clip"><header id="original">Native header</header>${root}
+        <header class="rd-app-header"><div class="gl-new-dropdown">
+        <button class="js-show-diff-settings" aria-controls="pr-menu" aria-expanded="false">Preferences</button>
+        <div role="listbox" id="pr-menu" hidden><div role="option" id="item-inline"><button>Inline</button></div>
+        <div role="option" id="item-parallel"><button>Side-by-side</button></div></div></div></header>
+        ${files}${options.classic ? '</div>' : '</article>'}</main><script>
+        const toggle = document.querySelector('.js-show-diff-settings');
+        const menu = document.querySelector('#pr-menu');
+        toggle.onclick = () => { menu.hidden = !menu.hidden; toggle.setAttribute('aria-expanded', String(!menu.hidden)); };
+        menu.addEventListener('click', event => {
+          const mode = event.target.closest('[role="option"]').id.replace('item-', '');
+          document.querySelectorAll('[data-virtual]').forEach(el => el.dataset.virtual = 'text_' + mode);
+          const url = new URL(location.href);
+          url.searchParams.set('view', mode);
+          history.pushState({}, '', url);
+          toggle.click();
+        });
+        </script></body></html>` });
+    } else if (url.pathname.endsWith('/diff_files_metadata') || url.pathname.endsWith('/diffs_metadata.json')) {
+      await route.fulfill({ json: { diff_files: rows, real_size: options.truncated ? '1000+' : 4,
+        merge_request_diff: { version_path: merge + '/diffs?diff_id=21' } } });
+    } else if (url.pathname.endsWith('/versions/21')) {
+      await route.fulfill({ json: { id: 21, state: 'collected', base_commit_sha: base, head_commit_sha: head } });
+    } else if (url.pathname.includes('/-/raw/')) {
+      const isOld = url.pathname.includes(base);
+      if (url.pathname.endsWith('/old.ts')) await new Promise((resolve) => setTimeout(resolve, 250));
+      await route.fulfill({ contentType: 'text/plain', body: isOld
+        ? 'const value = "<script>alert(1)</script>";\n  // old\n'
+        : 'const value = 2;\n  // new\n' });
+    } else {
+      await route.fulfill({ json: { target_project_id: 15, source_project_id: 15 } });
+    }
+  });
+  await page.goto(origin + merge + '/diffs' + search);
+  await page.addScriptTag({ content: bundle });
+  return requests;
+}
+
+test('native diff modes preserve the node, file selection, and comment text across exit', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 412 });
+  await setup(page);
+  const originalForm = page.locator('#modified textarea');
+  await originalForm.fill('未发送的评论');
+  await page.getByRole('button', { name: '沉浸阅读' }).click();
+  await expect(page.getByText('变更文件 (4)')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => Boolean(document.elementFromPoint(250, 50)?.closest('.gir-native')))).toBe(true);
+  await page.getByRole('button', { name: '左右' }).click();
+  await expect(page.locator('#modified [data-virtual]')).toHaveAttribute('data-virtual', 'text_parallel');
+  await page.getByRole('button', { name: '下一个文件' }).click();
+  await expect(page.getByRole('button', { name: 'add.ts (2/4)' })).toBeVisible();
+  await page.getByRole('button', { name: '合并' }).click();
+  await expect(page.locator('#added [data-virtual]')).toHaveAttribute('data-virtual', 'text_inline');
+  await page.getByRole('button', { name: '退出沉浸式阅读' }).click();
+  await expect(originalForm).toHaveValue('未发送的评论');
+  await expect(page.locator('.gir-native')).toHaveCount(0);
+  await expect(page.locator('#original')).toBeVisible();
+});
+
+test('source modes use immutable revisions and support portrait, special states, and settings', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 852 });
+  const requests = await setup(page, '', { truncated: true });
+  await page.getByRole('button', { name: '沉浸阅读' }).click();
+  await page.getByRole('button', { name: '旧版' }).click();
+  await expect(page.locator('.gir-source')).toContainText('// old');
+  await expect(page.locator('.gir-source script')).toHaveCount(0);
+  await expect(page.locator('.gir-source .hljs-keyword')).toHaveText('const');
+  await page.getByRole('button', { name: 'a.ts (1/4)' }).click();
+  await expect(page.getByText('GitLab 只提供了部分文件')).toBeVisible();
+  await page.locator('.gir-panel').getByRole('button', { name: /add\.ts/ }).click();
+  await expect(page.getByText('新增文件没有旧版。')).toBeVisible();
+  await page.getByRole('button', { name: '新版' }).click();
+  await expect(page.locator('.gir-source')).toContainText('// new');
+  await page.getByRole('button', { name: '下一个文件' }).click();
+  await expect(page.getByText('删除文件没有新版。')).toBeVisible();
+  await page.getByRole('button', { name: '下一个文件' }).click();
+  await expect(page.locator('.gir-source')).toContainText('// new');
+  await page.getByRole('button', { name: '旧版' }).click();
+  await page.getByRole('button', { name: '新版' }).click();
+  await expect(page.locator('.gir-source')).toContainText('// new');
+  expect(requests).toContain('/gitlab/group/repo/-/raw/' + base + '/src/a.ts');
+  expect(requests).toContain('/gitlab/group/repo/-/raw/' + head + '/src/add.ts');
+  expect(requests).toContain('/gitlab/group/repo/-/raw/' + head + '/src/new.ts');
+  await page.getByRole('button', { name: '阅读设置' }).click();
+  await page.getByLabel('自动换行').check();
+  await page.getByLabel('行号').uncheck();
+  await page.getByLabel('竖屏文件选择器').selectOption('top');
+  await expect(page.locator('.gir-shell')).toHaveAttribute('data-selector', 'top');
+  await page.getByRole('button', { name: '阅读设置' }).click();
+  await page.setViewportSize({ width: 800, height: 360 });
+  await expect(page.locator('.gir-panel')).toBeVisible();
+  await expect(page.locator('.gir-code')).toHaveCSS('left', '180px');
+  await page.getByRole('button', { name: '切换文件树' }).click();
+  await expect(page.locator('.gir-code')).toHaveCSS('left', '0px');
+  await expect(page.getByRole('button', { name: '新版' })).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('gir.settings')!))).toMatchObject({
+    wrap: true, lineNumbers: false, selectorPosition: 'top', sidebar: false, mode: 'after',
+  });
+});
+
+test('classic historical version resolves through its pinned version endpoint', async ({ page }) => {
+  const requests = await setup(page, '?diff_id=21', { classic: true });
+  await page.getByRole('button', { name: '沉浸阅读' }).click();
+  await page.getByRole('button', { name: '旧版' }).click();
+  await expect(page.locator('.gir-source')).toContainText('// old');
+  expect(requests).toContain('/gitlab/api/v4/projects/group%2Frepo/merge_requests/7/versions/21');
+});
+
+test('ambiguous comparisons avoid raw reads and client navigation removes the reader', async ({ page }) => {
+  const requests = await setup(page, '?start_sha=' + base);
+  await page.getByRole('button', { name: '沉浸阅读' }).click();
+  await page.getByRole('button', { name: '旧版' }).click();
+  await expect(page.getByText('无法确认当前比较版本的提交 SHA。')).toBeVisible();
+  expect(requests.filter((url) => url.includes('/-/raw/'))).toEqual([]);
+  await page.evaluate((route) => history.pushState({}, '', route), merge);
+  await expect(page.locator('.gir-shell, .gir-entry')).toHaveCount(0);
+});
