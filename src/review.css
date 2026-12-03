@@ -44,7 +44,6 @@
   --gir-code-top: calc(var(--gir-top) + var(--gir-bar));
   --gir-code-bottom: calc(var(--gir-bottom) + var(--gir-bar));
   --gir-code-left: var(--gir-left);
-  --gir-side-width: 180px;
 }
 .gir-active:has(.gir-shell[data-selector="top"]) {
   --gir-code-top: calc(var(--gir-top) + var(--gir-bar) + var(--gir-bar));
@@ -77,7 +76,7 @@
   background: var(--gl-background-color-default, Canvas);
   z-index: 1089;
 }
-.gir-shell :is(.gir-toolbar, .gir-navigation, .gir-panel, .gir-code, .gir-settings) { pointer-events: auto; }
+.gir-shell :is(.gir-toolbar, .gir-navigation, .gir-panel, .gir-resize-handle, .gir-code, .gir-settings) { pointer-events: auto; }
 .gir-shell :is(.gir-code, .gir-settings)[hidden] { display: none; }
 .gir-toolbar, .gir-navigation {
   display: flex;
@@ -204,8 +203,31 @@
   gap: 4px;
   text-align: left;
 }
-.gir-file-label { white-space: normal; overflow-wrap: anywhere; }
-.gir-file small { margin-inline-start: auto; }
+.gir-file-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gir-file small { flex: none; }
+.gir-resize-handle {
+  display: none;
+  position: absolute;
+  inset: var(--gir-code-top) auto var(--gir-code-bottom) calc(var(--gir-code-left) - 10px);
+  z-index: 2;
+  width: 20px;
+  touch-action: none;
+  cursor: col-resize;
+}
+.gir-resize-handle::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 9px;
+  width: 2px;
+  background: var(--gir-border);
+}
+.gir-resize-handle:is(:hover, :focus-visible, .gir-dragging)::after { background: var(--gir-link); }
 .gir-status { flex: none; font-family: var(--gir-font); color: var(--gir-link); }
 .gir-status[data-status="A"] { color: var(--gl-text-color-success, #248752); }
 .gir-status[data-status="D"] { color: var(--gl-text-color-danger, #c4343f); }
@@ -263,9 +285,12 @@
   .gir-shell .gir-navigation button:nth-child(2) { width: auto; max-width: clamp(96px, 22vw, 320px); }
   .gir-shell[data-sidebar="true"] .gir-panel {
     display: block;
+    box-sizing: border-box;
     width: var(--gir-side-width);
     right: auto;
+    padding-right: 12px;
   }
+  .gir-shell[data-sidebar="true"] .gir-resize-handle { display: block; }
 }
 @media (max-width: 345px) {
   .gir-title { display: none; }

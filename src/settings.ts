@@ -3,6 +3,9 @@ import { GM_getValue, GM_setValue } from '$';
 export const modes = ['before', 'after', 'unified', 'split'] as const;
 export type Mode = typeof modes[number];
 
+export const minSidebarWidth = 128;
+export const maxSidebarWidth = 560;
+
 export interface Settings {
   mode: Mode;
   fontSize: number;
@@ -10,6 +13,7 @@ export interface Settings {
   lineNumbers: boolean;
   highlighting: boolean;
   sidebar: boolean;
+  sidebarWidth: number;
   selectorPosition: 'top' | 'bottom';
 }
 
@@ -21,6 +25,7 @@ const defaults: Settings = {
   lineNumbers: true,
   highlighting: true,
   sidebar: true,
+  sidebarWidth: 180,
   selectorPosition: 'bottom',
 };
 
@@ -34,6 +39,8 @@ export function validateSettings(value: unknown): Settings {
     lineNumbers: typeof raw.lineNumbers === 'boolean' ? raw.lineNumbers : defaults.lineNumbers,
     highlighting: typeof raw.highlighting === 'boolean' ? raw.highlighting : defaults.highlighting,
     sidebar: typeof raw.sidebar === 'boolean' ? raw.sidebar : defaults.sidebar,
+    sidebarWidth: typeof raw.sidebarWidth === 'number' && Number.isFinite(raw.sidebarWidth)
+      ? Math.min(maxSidebarWidth, Math.max(minSidebarWidth, Math.round(raw.sidebarWidth))) : defaults.sidebarWidth,
     selectorPosition: raw.selectorPosition === 'top' ? 'top' : 'bottom',
   };
 }
