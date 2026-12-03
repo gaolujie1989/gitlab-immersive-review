@@ -80,24 +80,31 @@ export function nativeFiles(root: HTMLElement): ChangedFile[] {
 
 function readyRapid(root: HTMLElement, route: Route): Payload {
   const app = parseData(root.dataset.appData);
-  const mrPath = path(app.mr_path);
-  if (!mrPath || new URL(mrPath, location.origin).pathname !== route.pathname + '/-/merge_requests/' + route.iid) {
-    return {};
-  }
-  const requested = route.params.get('diff_id');
+  const mrPath = route.pathname + '/-/merge_requests/' + route.iid;
+  const declared = path(app.mr_path);
   const endpoint = path(app.diff_files_endpoint);
-  if (requested && (!endpoint || new URL(endpoint, location.origin).searchParams.get('diff_id') !== requested)) {
-    return {};
-  }
+  const url = endpoint ? new URL(endpoint, location.origin) : undefined;
+  const requested = route.params.get('diff_id');
+  if (declared && new URL(declared, location.origin).pathname !== mrPath) return {};
+  if (!url || url.origin !== location.origin || url.pathname !== mrPath + '/diff_files_metadata'
+      || requested && url.searchParams.get('diff_id') !== requested) return {};
   return app;
+}
+
+function hasContextCommits(value: unknown): boolean {
+  return Array.isArray(value) ? value.length > 0 : Boolean(value);
+}
+
+function isRapidComparison(app: Payload): boolean {
+  const versions = record(app.versions);
+  const targets = versions.target_versions;
+  return hasContextCommits(versions.context_commits) || Array.isArray(targets)
+    && targets.some((item) => record(item).selected === true && record(item).is_base === false);
 }
 
 export function rapidRevisions(app: Payload): Revisions | undefined {
   const versions = record(app.versions);
-  const targets = versions.target_versions;
-  if (versions.context_commits || Array.isArray(targets)
-    && targets.some((item) => record(item).selected === true && record(item).is_base === false)) return;
-  if (!Array.isArray(versions.source_versions)) return;
+  if (isRapidComparison(app) || !Array.isArray(versions.source_versions)) return;
   const selected = record(versions.source_versions.find((item) => record(item).selected === true));
   if (selected.is_merge_head === true) return;
   const endpoint = path(app.diff_files_endpoint);
@@ -105,19 +112,37 @@ export function rapidRevisions(app: Payload): Revisions | undefined {
   return revisions(selected.base_sha, selected.head_sha);
 }
 
-function diffsMetadata(root: HTMLElement, route: Route, app: Payload): string {
-  const mr = route.pathname + '/-/merge_requests/' + route.iid;
-  const rapid = path(app.diff_files_endpoint);
-  if (rapid) {
-    const url = new URL(rapid, location.origin);
-    if (url.pathname === mr + '/diff_files_metadata') return url.href;
-  }
-  const mount = root.matches('#js-diffs-app') ? root : root.querySelector<HTMLElement>('#js-diffs-app');
-  const endpoint = mount?.dataset.endpointMetadata ??
+function classicEndpoint(root: HTMLElement, route: Route, kind: 'metadata' | 'batch'): URL {
+  const mrPath = route.pathname + '/-/merge_requests/' + route.iid;
+  const mount = root.closest<HTMLElement>('#js-diffs-app') ?? root.querySelector<HTMLElement>('#js-diffs-app');
+  const metadataEndpoint = mount?.dataset.endpointMetadata ??
     document.querySelector<HTMLElement>('#js-vue-mr-discussions[data-endpoint-metadata]')?.dataset.endpointMetadata;
-  const query = new URLSearchParams(endpoint ? new URL(endpoint, location.origin).search : '');
-  for (const [key, value] of route.params) if (key !== 'view') query.set(key, value);
-  return mr + '/diffs_metadata.json?' + query;
+  const native = kind === 'batch' ? mount?.dataset.endpointBatch ?? metadataEndpoint : metadataEndpoint;
+  const endpoint = new URL(mrPath + '/diffs_' + kind + '.json', location.origin);
+  if (native) {
+    const url = new URL(native, location.origin);
+    if (url.origin === endpoint.origin && [mrPath + '/diffs_metadata.json', endpoint.pathname].includes(url.pathname)) {
+      endpoint.search = url.search;
+    }
+  }
+  for (const [key, value] of route.params) if (key !== 'view') endpoint.searchParams.set(key, value);
+  if (kind === 'batch') {
+    endpoint.searchParams.set('page', '0');
+    endpoint.searchParams.set('per_page', '1');
+  }
+  return endpoint;
+}
+
+function consistentFileRefs(files: unknown[]): Revisions | undefined {
+  let exact: Revisions | undefined;
+  for (const entry of files) {
+    const refs = record(record(entry).diff_refs);
+    const candidate = revisions(refs.base_sha, refs.head_sha);
+    if (!candidate) continue;
+    if (exact && (candidate.base !== exact.base || candidate.head !== exact.head)) return;
+    exact = candidate;
+  }
+  return exact;
 }
 
 async function optionalJson(endpoint: string, signal: AbortSignal): Promise<Payload> {
@@ -133,25 +158,43 @@ export async function loadModel(root: HTMLElement, route: Route, signal: AbortSi
   const app = isRapid ? readyRapid(root, route) : {};
   const api = route.root + '/api/v4/projects/';
   const mr = api + encodeURIComponent(route.project) + '/merge_requests/' + route.iid;
+  const metadataUrl = classicEndpoint(root, route, 'metadata');
+  const rapidMetadata = path(app.diff_files_endpoint);
   const [metadata, detail] = await Promise.all([
-    optionalJson(diffsMetadata(root, route, app), signal),
+    optionalJson(rapidMetadata ?? metadataUrl.href, signal),
     optionalJson(mr, signal),
   ]);
   const stats = record(metadata.diffs_stats);
   const estimated = number(stats.real_size ?? metadata.real_size);
   let files = filesFrom(metadata.diff_files);
-  let exact = comparable(route.params) && !metadata.commit && !metadata.start_version
-    && !metadata.context_commits ? rapidRevisions(app) : undefined;
+  let exact: Revisions | undefined;
   let versionData: Payload = {};
   const explicitVersion = route.params.get('diff_id');
-  if (!exact && !isRapid && comparable(route.params) && !metadata.commit && !metadata.start_version
-    && !metadata.context_commits) {
-    const versionPath = path(record(metadata.merge_request_diff).version_path);
-    const metadataVersion = versionPath ? new URL(versionPath, location.origin).searchParams.get('diff_id') : null;
-    const version = explicitVersion ?? metadataVersion;
-    if (version && /^[1-9]\d*$/.test(version)) {
-      versionData = await optionalJson(mr + '/versions/' + version, signal);
-      if (id(versionData.id) === version) exact = revisions(versionData.base_commit_sha, versionData.head_commit_sha);
+  if (comparable(route.params) && comparable(metadataUrl.searchParams) &&
+      !metadata.commit && !metadata.start_version && !hasContextCommits(metadata.context_commits)) {
+    if (isRapid && Object.keys(app).length > 0 && !isRapidComparison(app)) {
+      const rendered = Array.from(root.querySelectorAll<HTMLElement>('diff-file[data-file-data]'),
+        (file) => parseData(file.dataset.fileData));
+      exact = rendered.some((file) => file.diff_refs)
+        ? consistentFileRefs(rendered) : rapidRevisions(app);
+    } else if (!isRapid) {
+      const batchUrl = classicEndpoint(root, route, 'batch');
+      const batch = comparable(batchUrl.searchParams) && estimated !== 0
+        ? await optionalJson(batchUrl.href, signal) : {};
+      if (Array.isArray(batch.diff_files)) exact = consistentFileRefs(batch.diff_files);
+      const metadataVersion = record(metadata.merge_request_diff);
+      const possibleMergeHead = !explicitVersion
+        && ['1', 'true'].includes(batchUrl.searchParams.get('diff_head') ?? '')
+        && Boolean(metadataVersion.head_version_path || !metadataVersion.version_path);
+      if (!exact && !possibleMergeHead && comparable(batchUrl.searchParams)) {
+        const versionPath = path(metadataVersion.version_path) ?? path(metadataVersion.base_version_path);
+        const displayed = versionPath ? new URL(versionPath, location.origin).searchParams.get('diff_id') : null;
+        const version = explicitVersion ?? displayed;
+        if (version && /^[1-9]\d*$/.test(version) && (!displayed || displayed === version)) {
+          versionData = await optionalJson(mr + '/versions/' + version, signal);
+          if (id(versionData.id) === version) exact = revisions(versionData.base_commit_sha, versionData.head_commit_sha);
+        }
+      }
     }
   }
   if (files.length === 0) files = filesFrom(versionData.diffs);

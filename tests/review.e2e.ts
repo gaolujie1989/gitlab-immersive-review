@@ -19,7 +19,7 @@ const app = {
     target_versions: [{ id: 21, selected: true, is_base: true }] },
 };
 
-async function setup(page: Page, search = '', options: { truncated?: boolean; classic?: boolean } = {}) {
+async function setup(page: Page, search = '', options: { truncated?: boolean; classic?: boolean; nativeRefs?: boolean } = {}) {
   const requests: string[] = [];
   await page.addInitScript(() => {
     Object.assign(window, {
@@ -36,14 +36,17 @@ async function setup(page: Page, search = '', options: { truncated?: boolean; cl
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
     requests.push(url.pathname);
+    const nativeRefs = { base_sha: base, head_sha: head };
     if (url.pathname === merge + '/diffs' || url.pathname === merge) {
       const root = options.classic
-        ? '<div id="diffs" class="diffs tab-pane">'
-        : '<article class="rd-app" data-rapid-diffs data-app-data=\'' + JSON.stringify(app) + '\'>';
+        ? '<div id="diffs" class="diffs tab-pane">' + (options.nativeRefs
+          ? '<div id="js-diffs-app" data-endpoint-batch="' + merge + '/diffs_batch.json?diff_head=true"></div>'
+          : '')
+        : '<article class="rd-app" data-rapid-diffs data-app-data=\'' + JSON.stringify(options.nativeRefs ? { ...app, mr_path: undefined, versions: undefined } : app) + '\'>';
       const files = rows.map((file) => {
         const open = options.classic
           ? '<div class="diff-file" id="' + file.file_hash + '" data-path="' + file.new_path + '">'
-          : '<diff-file id="' + file.file_hash + '" data-file-data=\'' + JSON.stringify(file) + '\'>';
+          : '<diff-file id="' + file.file_hash + '" data-file-data=\'' + JSON.stringify(options.nativeRefs ? { ...file, diff_refs: nativeRefs } : file) + '\'>';
         return open + '<div data-virtual="text_inline"><textarea aria-label="原生评论"></textarea><p>native diff</p></div>'
           + (options.classic ? '</div>' : '</diff-file>');
       }).join('');
@@ -69,7 +72,12 @@ async function setup(page: Page, search = '', options: { truncated?: boolean; cl
         </script></body></html>` });
     } else if (url.pathname.endsWith('/diff_files_metadata') || url.pathname.endsWith('/diffs_metadata.json')) {
       await route.fulfill({ json: { diff_files: rows, real_size: options.truncated ? '1000+' : 4,
-        merge_request_diff: { version_path: merge + '/diffs?diff_id=21' } } });
+        context_commits: [], merge_request_diff: { version_path: merge + '/diffs?diff_id=21' } } });
+    } else if (url.pathname.endsWith('/diffs_batch.json')) {
+      await route.fulfill(options.nativeRefs ? { json: { diff_files: [{ ...rows[0], diff_refs: nativeRefs }] } }
+        : { status: 404, json: {} });
+    } else if (options.nativeRefs && url.pathname.includes('/api/v4/')) {
+      await route.fulfill({ status: 401, json: {} });
     } else if (url.pathname.endsWith('/versions/21')) {
       await route.fulfill({ json: { id: 21, state: 'collected', base_commit_sha: base, head_commit_sha: head } });
     } else if (url.pathname.includes('/-/raw/')) {
@@ -157,7 +165,7 @@ test('classic historical version resolves through its pinned version endpoint', 
 });
 
 test('ambiguous comparisons avoid raw reads and client navigation removes the reader', async ({ page }) => {
-  const requests = await setup(page, '?start_sha=' + base);
+  const requests = await setup(page, '?start_sha=' + base, { nativeRefs: true });
   await page.getByRole('button', { name: '沉浸阅读' }).click();
   await page.getByRole('button', { name: '旧版' }).click();
   await expect(page.getByText('无法确认当前比较版本的提交 SHA。')).toBeVisible();
@@ -165,3 +173,17 @@ test('ambiguous comparisons avoid raw reads and client navigation removes the re
   await page.evaluate((route) => history.pushState({}, '', route), merge);
   await expect(page.locator('.gir-shell, .gir-entry')).toHaveCount(0);
 });
+
+for (const classic of [true, false]) {
+  test((classic ? 'classic native batch' : 'Rapid native file') + ' supplies exact refs with REST unavailable', async ({ page }) => {
+    const requests = await setup(page, '', { classic, nativeRefs: true });
+    await page.getByRole('button', { name: '沉浸阅读' }).click();
+    await page.getByRole('button', { name: '旧版' }).click();
+    await expect(page.locator('.gir-source')).toContainText('// old');
+    await page.getByRole('button', { name: '新版' }).click();
+    await expect(page.locator('.gir-source')).toContainText('// new');
+    if (classic) expect(requests).toContain(merge + '/diffs_batch.json');
+    expect(requests).toContain('/gitlab/group/repo/-/raw/' + base + '/src/a.ts');
+    expect(requests).toContain('/gitlab/group/repo/-/raw/' + head + '/src/a.ts');
+  });
+}
