@@ -1,7 +1,7 @@
 import type { Route } from '../gitlab/context';
 import { fileRequests, loadModel, readFile, type Model } from '../gitlab/model';
 import { focusNative, nativeUrl, setNativeMode } from '../gitlab/native';
-import { loadSettings, modes, saveSettings, type Mode, type Settings } from '../settings';
+import { loadSettings, maxSidebarWidth, minSidebarWidth, modes, saveSettings, type Mode, type Settings } from '../settings';
 import { renderCode } from './code';
 import { button, fileTree } from './tree';
 
@@ -14,6 +14,7 @@ export class Reader {
   private readonly message = document.createElement('div');
   private readonly navigation = document.createElement('nav');
   private readonly panel = document.createElement('aside');
+  private readonly resizeHandle = document.createElement('div');
   private readonly settingsPanel = document.createElement('aside');
   private readonly settings = loadSettings();
   private readonly modeButtons = new Map<Mode, HTMLButtonElement>();
@@ -74,7 +75,8 @@ export class Reader {
     title.textContent = '!' + this.route.iid;
     toolbar.append(this.side, title, this.navigation, modeGroup, this.gear, this.closeButton);
     this.navigation.append(this.previous, this.choose, this.next);
-    this.shell.append(toolbar, this.panel, this.code, this.settingsPanel);
+    this.buildResizeHandle();
+    this.shell.append(toolbar, this.panel, this.resizeHandle, this.code, this.settingsPanel);
     this.buildSettings();
   }
 
@@ -85,6 +87,7 @@ export class Reader {
       this.drawer = false;
       this.updateLayout();
     }, { signal });
+    window.addEventListener('resize', () => this.applySidebarWidth(), { signal });
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       if (!this.settingsPanel.hidden) {
@@ -119,6 +122,7 @@ export class Reader {
     this.nativeAncestors.forEach((parent) => parent.classList.remove('gir-native-ancestor'));
     this.root.style.removeProperty('--gir-font-size');
     document.body.classList.remove('gir-active');
+    document.body.style.removeProperty('--gir-side-width');
     this.returnFocus?.focus({ preventScroll: true });
     window.scrollTo(this.originalScroll.x, this.originalScroll.y);
   }
@@ -290,6 +294,7 @@ export class Reader {
 
   private updateLayout(): void {
     this.shell.dataset.sidebar = String(this.desktop.matches && this.settings.sidebar);
+    this.applySidebarWidth();
     this.shell.dataset.drawer = String(this.drawer);
     this.shell.dataset.selector = this.settings.selectorPosition;
     this.shell.dataset.wrap = String(this.settings.wrap);
@@ -299,6 +304,64 @@ export class Reader {
     this.root.style.setProperty('--gir-font-size', this.settings.fontSize + 'px');
     this.side.setAttribute('aria-expanded', String(this.desktop.matches ? this.settings.sidebar : this.drawer));
     this.choose.setAttribute('aria-expanded', String(this.drawer));
+  }
+
+  private sidebarLimit(): number {
+    return Math.max(minSidebarWidth, Math.min(maxSidebarWidth, Math.floor(window.innerWidth * 0.55)));
+  }
+
+  private applySidebarWidth(): void {
+    const limit = this.sidebarLimit();
+    const width = Math.min(this.settings.sidebarWidth, limit);
+    document.body.style.setProperty('--gir-side-width', width + 'px');
+    this.resizeHandle.setAttribute('aria-valuemax', String(limit));
+    this.resizeHandle.setAttribute('aria-valuenow', String(width));
+  }
+
+  private buildResizeHandle(): void {
+    const handle = this.resizeHandle;
+    handle.className = 'gir-resize-handle';
+    handle.tabIndex = 0;
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-orientation', 'vertical');
+    handle.setAttribute('aria-label', '调整文件树宽度');
+    handle.setAttribute('aria-controls', this.panel.id);
+    handle.setAttribute('aria-valuemin', String(minSidebarWidth));
+    handle.title = '拖动调整文件树宽度';
+
+    const resize = (width: number) => {
+      this.settings.sidebarWidth = Math.min(this.sidebarLimit(), Math.max(minSidebarWidth, Math.round(width)));
+      this.applySidebarWidth();
+    };
+    let drag: { pointer: number; x: number; width: number; savedWidth: number } | undefined;
+    handle.addEventListener('pointerdown', (event) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      drag = { pointer: event.pointerId, x: event.clientX, width: this.panel.offsetWidth,
+        savedWidth: this.settings.sidebarWidth };
+      handle.setPointerCapture(event.pointerId);
+      handle.classList.add('gir-dragging');
+      event.preventDefault();
+    });
+    handle.addEventListener('pointermove', (event) => {
+      if (event.pointerId !== drag?.pointer || event.clientX === drag.x && this.settings.sidebarWidth === drag.savedWidth) return;
+      resize(drag.width + event.clientX - drag.x);
+    });
+    handle.addEventListener('lostpointercapture', (event) => {
+      if (event.pointerId !== drag?.pointer) return;
+      if (this.settings.sidebarWidth !== drag.savedWidth) this.persist();
+      drag = undefined;
+      handle.classList.remove('gir-dragging');
+    });
+    handle.addEventListener('keydown', (event) => {
+      const width = Math.min(this.settings.sidebarWidth, this.sidebarLimit());
+      const step = event.shiftKey ? 40 : 10;
+      const target: Record<string, number> = { ArrowLeft: width - step, ArrowRight: width + step,
+        Home: minSidebarWidth, End: this.sidebarLimit() };
+      if (!Object.hasOwn(target, event.key)) return;
+      event.preventDefault();
+      resize(target[event.key]);
+      this.persist();
+    });
   }
 
   private buildSettings(): void {

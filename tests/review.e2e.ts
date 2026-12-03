@@ -9,7 +9,8 @@ const bundle = readFileSync('dist/gitlab-review.user.js', 'utf8');
 const rows = [
   { file_hash: 'modified', old_path: 'src/a.ts', new_path: 'src/a.ts', added_lines: 1, removed_lines: 1 },
   { file_hash: 'added', old_path: 'src/add.ts', new_path: 'src/add.ts', new_file: true },
-  { file_hash: 'deleted', old_path: 'docs/del.md', new_path: 'docs/del.md', deleted_file: true },
+  { file_hash: 'deleted', old_path: 'docs/very-long-file-name-that-must-stay-on-one-line-in-the-tree.md',
+    new_path: 'docs/very-long-file-name-that-must-stay-on-one-line-in-the-tree.md', deleted_file: true },
   { file_hash: 'rename', old_path: 'src/old.ts', new_path: 'src/new.ts', renamed_file: true },
 ];
 const app = {
@@ -50,7 +51,7 @@ async function setup(page: Page, search = '', options: { truncated?: boolean; cl
         return open + '<div data-virtual="text_inline"><textarea aria-label="原生评论"></textarea><p>native diff</p></div>'
           + (options.classic ? '</div>' : '</diff-file>');
       }).join('');
-      await route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body
+      await route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body
         data-page="projects:merge_requests:diffs" data-project-full-path="group/repo" data-project-id="15">
         <main id="content-body" style="contain: layout; overflow: clip"><header id="original">Native header</header>${root}
         <header class="rd-app-header"><div class="gl-new-dropdown">
@@ -187,3 +188,65 @@ for (const classic of [true, false]) {
     expect(requests).toContain('/gitlab/group/repo/-/raw/' + head + '/src/a.ts');
   });
 }
+
+test('the landscape file tree resizes, truncates long names, and remembers width', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 412 });
+  await setup(page);
+  const entry = page.getByRole('button', { name: '沉浸阅读' });
+  await entry.click();
+  const panel = page.locator('.gir-panel');
+  const handle = page.getByRole('separator', { name: '调整文件树宽度' });
+  await expect(panel).toHaveCSS('width', '180px');
+  const filename = panel.locator('.gir-file-label').filter({ hasText: 'very-long-file-name' });
+  await expect(filename).toHaveCSS('white-space', 'nowrap');
+  await expect(filename).toHaveCSS('text-overflow', 'ellipsis');
+  expect(await filename.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  await expect(filename.locator('..')).toHaveAttribute('title', /very-long-file-name/);
+
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 50);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 246, box.y + 50, { steps: 4 });
+  await expect(panel).toHaveCSS('width', '426px');
+  await expect(page.locator('.gir-native')).toHaveCSS('left', '426px');
+  await page.mouse.up();
+  await expect(handle).toHaveAttribute('aria-valuenow', '426');
+  await handle.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(panel).toHaveCSS('width', '436px');
+
+  await page.setViewportSize({ width: 393, height: 852 });
+  await expect(handle).toBeHidden();
+  await page.setViewportSize({ width: 660, height: 360 });
+  await expect(panel).toHaveCSS('width', '363px');
+  await page.setViewportSize({ width: 900, height: 412 });
+  await expect(panel).toHaveCSS('width', '436px');
+  await page.getByRole('button', { name: '切换文件树' }).click();
+  await expect(handle).toBeHidden();
+  await expect(page.locator('.gir-native')).toHaveCSS('left', '0px');
+  await page.getByRole('button', { name: '切换文件树' }).click();
+  await page.getByRole('button', { name: '旧版' }).click();
+  await expect(page.locator('.gir-code')).toHaveCSS('left', '436px');
+  await page.reload();
+  await page.addScriptTag({ content: bundle });
+  await entry.click();
+  await expect(panel).toHaveCSS('width', '436px');
+});
+
+test.describe('mobile landscape', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 800, height: 360 } });
+
+  test('a finger drag on the divider resizes the file tree', async ({ page }) => {
+    await setup(page);
+    await page.getByRole('button', { name: '沉浸阅读' }).tap();
+    const handle = page.getByRole('separator', { name: '调整文件树宽度' });
+    const box = (await handle.boundingBox())!;
+    const session = await page.context().newCDPSession(page);
+    const point = { x: box.x + box.width / 2, y: box.y + 55 };
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ ...point, x: point.x + 100 }] });
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(page.locator('.gir-panel')).toHaveCSS('width', '280px');
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('gir.settings')!).sidebarWidth)).toBe(280);
+  });
+});
