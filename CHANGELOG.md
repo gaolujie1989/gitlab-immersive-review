@@ -1,3 +1,7 @@
+# v0.1.1
+
+- 修复部分自建 GitLab 无法打开完整旧版和新版的问题。脚本可从原生 Diff 读取该比较的固定提交 SHA。
+
 # v0.1.0
 
 - GitLab MR Changes 沉浸式阅读，支持 Rapid Diffs 和经典 Diff。
