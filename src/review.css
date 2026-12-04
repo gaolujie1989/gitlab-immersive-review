@@ -281,6 +281,13 @@
 @media (orientation: landscape) and (min-width: 641px) {
   .gir-active:has(.gir-shell) { --gir-code-top: calc(var(--gir-top) + var(--gir-bar)); --gir-code-bottom: var(--gir-bottom); }
   .gir-active:has(.gir-shell[data-sidebar="true"]) { --gir-code-left: calc(var(--gir-left) + var(--gir-side-width)); }
+  /* The immersive diff scroll container already starts below the toolbar. */
+  .gir-native .rd-diff-file-header-sticky,
+  .gir-native .diff-file > .file-title {
+    position: sticky;
+    top: 0;
+  }
+  .gir-native .diff-file > .file-title { z-index: 120; }
   .gir-shell .gir-navigation { position: static; border: 0; height: auto; box-shadow: none; }
   .gir-shell .gir-navigation button:nth-child(2) { width: auto; max-width: clamp(96px, 22vw, 320px); }
   .gir-shell[data-sidebar="true"] .gir-panel {

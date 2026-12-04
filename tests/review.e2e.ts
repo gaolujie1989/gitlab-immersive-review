@@ -236,6 +236,68 @@ test('the landscape file tree resizes, truncates long names, and remembers width
 test.describe('mobile landscape', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 800, height: 360 } });
 
+  for (const classic of [false, true]) {
+    test(`${classic ? 'Classic' : 'Rapid'} file headers stay directly below the toolbar while scrolling diffs`, async ({ page }) => {
+      await setup(page, '', { classic });
+      await page.addStyleTag({ content: `
+        .rd-app, #diffs { container: panel / inline-size; --rd-app-sticky-top: 84px; }
+        diff-file { display: block; }
+        .rd-diff-file-header-sticky, .diff-file > .file-title {
+          position: sticky;
+          top: calc(var(--rd-app-sticky-top, 1px) - 1px);
+          z-index: 9;
+        }
+        @container panel (width < 768px) {
+          .rd-diff-file-header-sticky, .diff-file > .file-title { position: relative; top: auto; }
+        }
+        [data-virtual] { min-height: 750px; }
+      ` });
+      await page.locator(classic ? '.diff-file' : 'diff-file').evaluateAll((files, classic) => {
+        for (const file of files) {
+          const header = document.createElement('div');
+          header.className = classic ? 'file-title' : 'rd-diff-file-header-sticky';
+          header.textContent = file.id;
+          file.prepend(header);
+        }
+      }, classic);
+
+      await page.getByRole('button', { name: '沉浸阅读' }).tap();
+      const sidebarToggle = page.getByRole('button', { name: '切换文件树' });
+      await expect(sidebarToggle).toBeEnabled();
+      await page.getByRole('button', { name: '左右' }).tap();
+      await expect(page.locator('.gir-shell')).toHaveAttribute('data-surface', 'native');
+      await expect(page.locator('#modified [data-virtual]')).toHaveAttribute('data-virtual', 'text_parallel');
+      const native = page.locator('.gir-native');
+      const toolbar = page.locator('.gir-toolbar');
+      const headerSelector = classic ? '.file-title' : '.rd-diff-file-header-sticky';
+      const first = native.locator(`#modified ${headerSelector}`);
+      const second = native.locator(`#added ${headerSelector}`);
+      const gap = async (header: typeof first) => {
+        const bar = (await toolbar.boundingBox())!;
+        return Math.abs((await header.boundingBox())!.y - bar.y - bar.height);
+      };
+
+      await native.evaluate((el) => el.scrollTo(0, 250));
+      await expect.poll(() => gap(first)).toBeLessThanOrEqual(1);
+
+      await sidebarToggle.tap();
+      await expect.poll(() => gap(first)).toBeLessThanOrEqual(1);
+      await page.getByRole('button', { name: '合并' }).tap();
+      await expect(page.locator('#modified [data-virtual]')).toHaveAttribute('data-virtual', 'text_inline');
+      await expect(page.locator('.gir-shell')).toHaveAttribute('data-surface', 'native');
+
+      await native.evaluate((el) => {
+        const nextFile = el.querySelector('#added')!.getBoundingClientRect();
+        el.scrollBy(0, nextFile.top - el.getBoundingClientRect().top + 250);
+      });
+      await expect.poll(() => gap(second)).toBeLessThanOrEqual(1);
+      expect((await first.boundingBox())!.y).toBeLessThan((await toolbar.boundingBox())!.y);
+
+      await page.getByRole('button', { name: '退出沉浸式阅读' }).tap();
+      await expect(page.locator(`#modified ${headerSelector}`)).toHaveCSS('top', '83px');
+    });
+  }
+
   test('a finger drag on the divider resizes the file tree', async ({ page }) => {
     await setup(page);
     await page.getByRole('button', { name: '沉浸阅读' }).tap();
