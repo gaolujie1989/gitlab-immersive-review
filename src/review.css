@@ -211,6 +211,8 @@
   white-space: nowrap;
 }
 .gir-file small { flex: none; }
+.gir-filtered-folder :is(summary, .gir-file-label, .gir-status, small) { opacity: .6; }
+.gir-filtered-folder :is(summary, .gir-file-label) { text-decoration: line-through; }
 .gir-resize-handle {
   display: none;
   position: absolute;

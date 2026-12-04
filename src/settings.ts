@@ -12,6 +12,8 @@ export interface Settings {
   wrap: boolean;
   lineNumbers: boolean;
   highlighting: boolean;
+  hideMigrations: boolean;
+  hideTests: boolean;
   sidebar: boolean;
   sidebarWidth: number;
   selectorPosition: 'top' | 'bottom';
@@ -24,6 +26,8 @@ const defaults: Settings = {
   wrap: false,
   lineNumbers: true,
   highlighting: true,
+  hideMigrations: true,
+  hideTests: true,
   sidebar: true,
   sidebarWidth: 180,
   selectorPosition: 'bottom',
@@ -38,6 +42,8 @@ export function validateSettings(value: unknown): Settings {
     wrap: typeof raw.wrap === 'boolean' ? raw.wrap : defaults.wrap,
     lineNumbers: typeof raw.lineNumbers === 'boolean' ? raw.lineNumbers : defaults.lineNumbers,
     highlighting: typeof raw.highlighting === 'boolean' ? raw.highlighting : defaults.highlighting,
+    hideMigrations: typeof raw.hideMigrations === 'boolean' ? raw.hideMigrations : defaults.hideMigrations,
+    hideTests: typeof raw.hideTests === 'boolean' ? raw.hideTests : defaults.hideTests,
     sidebar: typeof raw.sidebar === 'boolean' ? raw.sidebar : defaults.sidebar,
     sidebarWidth: typeof raw.sidebarWidth === 'number' && Number.isFinite(raw.sidebarWidth)
       ? Math.min(maxSidebarWidth, Math.max(minSidebarWidth, Math.round(raw.sidebarWidth))) : defaults.sidebarWidth,
