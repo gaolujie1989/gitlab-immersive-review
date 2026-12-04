@@ -3,7 +3,7 @@ import { fileRequests, loadModel, readFile, type Model } from '../gitlab/model';
 import { focusNative, nativeUrl, setNativeMode } from '../gitlab/native';
 import { loadSettings, maxSidebarWidth, minSidebarWidth, modes, saveSettings, type Mode, type Settings } from '../settings';
 import { renderCode } from './code';
-import { button, fileTree } from './tree';
+import { button, filePath, fileTree, updateTreeFilters } from './tree';
 
 const labels: Record<Mode, string> = { before: '旧版', after: '新版', unified: '合并', split: '左右' };
 const sourceMode = (mode: Mode): mode is 'before' | 'after' => mode === 'before' || mode === 'after';
@@ -18,8 +18,8 @@ export class Reader {
   private readonly settingsPanel = document.createElement('aside');
   private readonly settings = loadSettings();
   private readonly modeButtons = new Map<Mode, HTMLButtonElement>();
-  private readonly previous = button('‹', () => this.select(this.index - 1));
-  private readonly next = button('›', () => this.select(this.index + 1));
+  private readonly previous = button('‹', () => this.select(this.adjacentIndex(-1)));
+  private readonly next = button('›', () => this.select(this.adjacentIndex(1)));
   private readonly choose = button('选择文件', () => this.toggleFiles());
   private readonly side = button('☰', () => this.toggleFiles());
   private readonly gear = button('⚙', () => this.toggleSettings());
@@ -30,7 +30,7 @@ export class Reader {
   private readonly nativeAncestors: HTMLElement[] = [];
   private pending?: AbortController;
   private model?: Model;
-  private index = 0;
+  private index = -1;
   private drawer = false;
   private returnFocus: HTMLElement | null = null;
   private readonly originalScroll = { x: window.scrollX, y: window.scrollY };
@@ -138,7 +138,8 @@ export class Reader {
       const anchor = location.hash.slice(1);
       const start = this.model.files.findIndex((file) => file.id === anchor
         || (file.id && anchor.startsWith('line_' + file.id.slice(0, 8) + '_')));
-      this.index = Math.max(0, start);
+      this.index = start;
+      if (this.index < 0) this.index = this.adjacentIndex(1);
       const header = document.createElement('strong');
       header.textContent = '变更文件 (' + this.model.files.length + ')';
       this.panel.replaceChildren(header);
@@ -149,6 +150,7 @@ export class Reader {
         this.panel.append(alert);
       }
       this.panel.append(fileTree(this.model.files, (index) => this.select(index)));
+      updateTreeFilters(this.panel, this.hiddenFolders());
       this.updateNavigation();
       await this.display();
     } catch (error) {
@@ -180,13 +182,38 @@ export class Reader {
     for (const [mode, element] of this.modeButtons) element.setAttribute('aria-pressed', String(mode === this.settings.mode));
   }
 
+  private hiddenFolders(): ReadonlySet<string> {
+    const folders = new Set<string>();
+    if (this.settings.hideMigrations) folders.add('migrations');
+    if (this.settings.hideTests) folders.add('tests');
+    return folders;
+  }
+
+  private adjacentIndex(direction: -1 | 1): number {
+    const files = this.model?.files ?? [];
+    const hiddenFolders = this.hiddenFolders();
+    for (let index = this.index + direction; index >= 0 && index < files.length; index += direction) {
+      const directories = filePath(files[index]).split('/').slice(0, -1);
+      if (!directories.some((directory) => hiddenFolders.has(directory))) return index;
+    }
+    return -1;
+  }
+
+  private updateFileFilters(): void {
+    updateTreeFilters(this.panel, this.hiddenFolders());
+    const first = this.index < 0 ? this.adjacentIndex(1) : -1;
+    if (first >= 0) this.select(first);
+    else this.updateNavigation();
+  }
+
   private updateNavigation(): void {
     const files = this.model?.files ?? [];
     const file = files[this.index];
-    this.previous.disabled = this.index === 0;
-    this.next.disabled = this.index + 1 >= files.length;
-    this.choose.textContent = file ? file.newPath.split('/').at(-1) + ' (' + (this.index + 1) + '/' + files.length + ')' : '变更文件';
-    this.choose.title = file?.newPath ?? '';
+    this.previous.disabled = this.adjacentIndex(-1) < 0;
+    this.next.disabled = this.adjacentIndex(1) < 0;
+    const path = file ? filePath(file) : '';
+    this.choose.textContent = file ? path.split('/').at(-1) + ' (' + (this.index + 1) + '/' + files.length + ')' : '变更文件';
+    this.choose.title = path;
     this.choose.disabled = files.length === 0;
     this.side.disabled = files.length === 0;
     this.panel.querySelectorAll<HTMLElement>('[data-file-index]').forEach((item) => {
@@ -202,6 +229,10 @@ export class Reader {
     const model = this.model!;
     const mode = this.settings.mode;
     const file = model.files[this.index];
+    if (!file && model.files.length) {
+      this.show('所有变更文件均已隐藏。可展开文件树手动查看，或在阅读设置中取消隐藏。');
+      return;
+    }
     if (!file && sourceMode(mode)) {
       this.show(model.incomplete ? '文件清单暂不可用，请返回原生页面' : '没有变更文件');
       return;
@@ -369,8 +400,9 @@ export class Reader {
       this.settings[key] = value;
       this.persist();
       this.updateLayout();
+      if (key === 'hideMigrations' || key === 'hideTests') this.updateFileFilters();
     };
-    const check = (label: string, key: 'wrap' | 'lineNumbers' | 'highlighting') => {
+    const check = (label: string, key: 'wrap' | 'lineNumbers' | 'highlighting' | 'hideMigrations' | 'hideTests') => {
       const field = document.createElement('input');
       field.type = 'checkbox';
       field.checked = this.settings[key];
@@ -400,6 +432,7 @@ export class Reader {
     const positionLabel = document.createElement('label');
     positionLabel.append('竖屏文件选择器 ', position);
     this.settingsPanel.append(sizeLabel, check('自动换行', 'wrap'), check('行号', 'lineNumbers'),
-      check('语法高亮', 'highlighting'), positionLabel);
+      check('语法高亮', 'highlighting'), positionLabel,
+      check('隐藏 migrations', 'hideMigrations'), check('隐藏 tests', 'hideTests'));
   }
 }
