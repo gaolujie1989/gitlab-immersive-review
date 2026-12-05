@@ -29,7 +29,7 @@ export function parseRoute(url: URL, projectPath: string): Route | null {
 }
 
 export function record(value: unknown): Record<string, unknown> {
-  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
 export function parseData(value?: string): Record<string, unknown> {
@@ -40,12 +40,12 @@ export function parseData(value?: string): Record<string, unknown> {
 export function revisions(base: unknown, head: unknown): Revisions | undefined {
   const sha = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{40,64}$/i.test(value)
     && (value.length === 40 || value.length === 64);
-  if (sha(base) && sha(head)) return { base, head };
+  if (sha(base) && sha(head)) return { base: base.toLowerCase(), head: head.toLowerCase() };
 }
 
-export function comparable(params: URLSearchParams): boolean {
-  return !['start_sha', 'commit_id', 'commit_sha'].some((key) => params.has(key))
-    && !['0', 'false'].includes(params.get('diff_head') ?? '');
+export function diffRefs(value: unknown): Revisions | undefined {
+  const refs = record(value);
+  return revisions(refs.base_sha, refs.head_sha);
 }
 
 export function rawPath(root: string, project: string, ref: string, filePath: string): string {

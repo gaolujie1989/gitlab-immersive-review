@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { comparable, parseRoute, rawPath, revisions } from '../src/gitlab/context';
-import { changedFile, fileRequests, rapidRevisions, type Model } from '../src/gitlab/model';
+import { diffRefs, parseRoute, rawPath, revisions } from '../src/gitlab/context';
+import { changedFile, fileRequests, type Model } from '../src/gitlab/model';
 
 const base = 'a'.repeat(40);
 const head = 'b'.repeat(40);
@@ -16,22 +16,11 @@ describe('GitLab route and revisions', () => {
     expect(parseRoute(new URL(url.href.replace('/diffs', '/commits')), 'org/tools/review')).toBeNull();
   });
 
-  it('rejects ambiguous ranges and abbreviated SHAs', () => {
+  it('uses the merge base and rejects abbreviated SHAs', () => {
     expect(revisions('1234abcd', head)).toBeUndefined();
-    expect(comparable(new URLSearchParams('start_sha=' + base))).toBe(false);
-    expect(comparable(new URLSearchParams('commit_id=5'))).toBe(false);
-    expect(comparable(new URLSearchParams('diff_head=false'))).toBe(false);
-    expect(comparable(new URLSearchParams('diff_id=8'))).toBe(true);
-  });
-
-  it('uses only the Rapid version named by the metadata endpoint', () => {
-    const selected = { id: 4, base_sha: base, head_sha: head, selected: true };
-    const target = { selected: true, is_base: true };
-    const app = { diff_files_endpoint: '/metadata?diff_id=4',
-      versions: { source_versions: [selected], target_versions: [target] } };
-    expect(rapidRevisions(app)).toEqual({ base, head });
-    expect(rapidRevisions({ ...app, diff_files_endpoint: '/metadata?diff_id=5' })).toBeUndefined();
-    expect(rapidRevisions({ ...app, versions: { ...app.versions, target_versions: [{ ...target, is_base: false }] } })).toBeUndefined();
+    const start = 'c'.repeat(40);
+    expect(diffRefs({ base_sha: base.toUpperCase(), head_sha: head, start_sha: start })).toEqual({ base, head });
+    expect(diffRefs({ head_sha: head, start_sha: start })).toBeUndefined();
   });
 
   it('uses distinct rename paths and the pinned source/target project for fork MRs', () => {
@@ -39,8 +28,15 @@ describe('GitLab route and revisions', () => {
     const model: Model = { files: [], revisions: { base, head }, source: 'dev team/fork', sourceId: '15', targetId: '16', incomplete: false };
     const file = changedFile({ old_path: 'old path/#.ts', new_path: '新文件.ts' })!;
     expect(file.status).toBe('R');
-    expect(fileRequests(route, model, file, 'before')[0]).toBe('/gitlab/org/tools/review/-/raw/' + base + '/old%20path/%23.ts?lfs=false');
-    expect(fileRequests(route, model, file, 'after')[0]).toBe('/gitlab/dev%20team/fork/-/raw/' + head + '/%E6%96%B0%E6%96%87%E4%BB%B6.ts?lfs=false');
+    expect(fileRequests(route, model, file, 'before').slice(0, 2)).toEqual([
+      '/gitlab/api/v4/projects/16/repository/files/old%20path%2F%23.ts/raw?ref=' + base + '&lfs=false',
+      '/gitlab/org/tools/review/-/raw/' + base + '/old%20path/%23.ts?lfs=false',
+    ]);
+    expect(fileRequests(route, model, file, 'after').slice(0, 2)).toEqual([
+      '/gitlab/api/v4/projects/15/repository/files/%E6%96%B0%E6%96%87%E4%BB%B6.ts/raw?ref=' + head + '&lfs=false',
+      '/gitlab/dev%20team/fork/-/raw/' + head + '/%E6%96%B0%E6%96%87%E4%BB%B6.ts?lfs=false',
+    ]);
+    expect(fileRequests(route, { ...model, headInTarget: true }, file, 'after')[0]).toContain('/projects/16/');
     expect(() => rawPath('/gitlab', 'org/tools/review', head, '../file')).toThrow();
   });
 });

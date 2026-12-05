@@ -234,7 +234,7 @@ export class Reader {
       return;
     }
     if (!file && sourceMode(mode)) {
-      this.show(model.incomplete ? '文件清单暂不可用，请返回原生页面' : '没有变更文件');
+      this.show(model.incomplete ? model.fileListError ?? '文件清单暂不可用，请返回原生页面' : '没有变更文件');
       return;
     }
     if (!sourceMode(mode)) {
@@ -259,7 +259,8 @@ export class Reader {
       return;
     }
     if (file.special || !model.revisions) {
-      this.show(file.special ? '此文件请使用原生查看。' : '无法确认当前比较版本的提交 SHA。', undefined, nativeUrl('unified', file));
+      this.show(file.special ? '此文件格式不支持，请使用原生查看。'
+        : model.revisionError ?? '无法确认当前比较版本的提交 SHA。', undefined, nativeUrl('unified', file));
       return;
     }
     const path = mode === 'before' ? file.oldPath : file.newPath;

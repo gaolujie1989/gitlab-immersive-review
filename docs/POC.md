@@ -18,3 +18,26 @@
 - 当前验证环境为公开 GitLab 和桌面 Chromium。私有自建 GitLab、Fork 权限、Android Edge + ScriptCat 真机、跨版本更新属于现场验收。
 
 参考 [公开 MR Changes](https://gitlab.com/gitlab-org/gitlab/-/merge_requests/150000/diffs)、[Rapid Diffs](https://docs.gitlab.com/development/fe_guide/rapid_diffs/)、[REST API 认证](https://docs.gitlab.com/api/rest/authentication/)、[ScriptCat 更新实现](https://github.com/scriptscat/scriptcat/blob/main/src/app/service/service_worker/script.ts)。
+
+## 完整代码修复验证
+
+修复前对公开 GitLab.com MR 执行同源 GET 探测。MR 详情和完整文件 REST API 返回 200，旧版和新版的 REST Raw 与各自的原生 Raw 返回内容逐字节相同。在 `gitlab-ui!5038` 中，`base_sha` 与 `start_sha` 不同。匿名请求对应的历史版本 REST API 返回 401，而原生历史 Changes 与文件元数据返回 200。
+
+修复后，在桌面 Chromium 向真实 GitLab Changes 页面注入构建产物。将页面渲染的全部代码行（统一换行后）与各自固定 SHA 的 GitLab 原生 Raw 内容比较，两端均一致。
+
+| 场景 | 公开 MR | SHA 来源 | 旧版／新版行数 |
+|---|---|---|---|
+| 普通最新比较 | [gitlab-ui!5038](https://gitlab.com/gitlab-org/gitlab-ui/-/merge_requests/5038/diffs) | MR 详情 API | 174／174 |
+| 历史版本 | [版本 1303666549](https://gitlab.com/gitlab-org/gitlab-ui/-/merge_requests/5038/diffs?diff_id=1303666549) | REST 401 后使用原生页面版本 | 174／174 |
+| 历史版本互比 | [版本 1306468236 与上一次推送](https://gitlab.com/gitlab-org/gitlab-ui/-/merge_requests/5038/diffs?diff_id=1306468236&start_sha=d50fc5eedad4146a6a073db33361d15beae479e6) | 当前比较的原生文件 Diff | 98／103 |
+| 单提交 | [提交 d50fc5ee](https://gitlab.com/gitlab-org/gitlab-ui/-/merge_requests/5038/diffs?commit_id=d50fc5eedad4146a6a073db33361d15beae479e6) | GitLab 原生提交数据 | 174／174 |
+| Fork MR | [gitlab-ui!5174](https://gitlab.com/gitlab-org/gitlab-ui/-/merge_requests/5174/diffs) | MR 详情 API，旧版读取目标项目 7071551，新版读取 Fork 25183850 | 527／527 |
+
+公开实例的 Classic 元数据和批次接口也返回 200，批次中可读取 `diff_refs`。Classic 页面渲染、REST 版本接口成功分支、Raw 降级、重定向拦截、权限错误和快速切换由 Playwright 受控场景覆盖。私有自建 GitLab 登录态、实际子路径部署、私有 Fork 权限和 Android Edge + ScriptCat 仍待现场验证。
+
+### 自建实例和 Android 验收
+
+1. 从 PR 的 CI 产物取 `gitlab-review.user.js`，在 ScriptCat 安装后确认包含自建 GitLab 的匹配规则。使用当前 GitLab 浏览器登录状态。
+2. 打开之前失败的私有 MR 的 Changes，选同一个普通修改文件，分别打开旧版和新版。核对 Console 的比较来源及 SHA，并用 GitLab 原生界面在对应固定提交打开同一文件，确认未修改的代码行也在。
+3. 切换到历史版本再次核对。若有私有 Fork MR，验证新版来自源项目，旧版来自目标项目。另选新增、删除和重命名各一项，检查空侧提示和新旧路径。
+4. Android Edge + ScriptCat 上快速切换文件和阅读模式，再旋转屏幕检查选中的文件与内容。若失败，保留 Console 的比较来源、请求路径、HTTP 状态和 SHA。
