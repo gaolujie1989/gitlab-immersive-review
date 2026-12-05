@@ -207,7 +207,7 @@ export interface ReviewState {
 
 ### 7.1 原则
 
-优先复用原生页面数据和功能。需要补充 MR 版本、变更文件列表、完整新旧文件时才请求 API；按需读取当前文件，不预加载整个仓库。
+变更清单和合并／左右 Diff 继续复用 GitLab 原生数据和控件。完整代码优先使用 REST API 确认比较两端的固定提交和读取文件，按需读取当前文件。
 
 ### 7.2 认证
 
@@ -217,11 +217,12 @@ export interface ReviewState {
 const response = await fetch(url, {
   method: 'GET',
   credentials: 'same-origin',
+  redirect: 'manual',
   signal: abortController.signal,
 });
 ```
 
-GitLab REST API 文档说明 Web 登录 Session 可用于认证，实际自建环境、脚本沙箱、权限及登录跳转仍需 POC。拒绝非预期跨域重定向和非预期登录 HTML；不将返回错误当作代码内容。
+GitLab REST API 支持 Web 登录 Session Cookie。浏览器只向当前实例发送同源 GET，脚本不跟随重定向，避免向外站发请求或把登录页面显示为源文件。API Raw 遇到重定向时，可重新请求已知的同源原生 Raw 地址。自建实例和 Android Edge + ScriptCat 的登录会话需要现场验收。
 
 ### 7.3 API（以 GitLab API v4 为基础）
 
@@ -233,7 +234,9 @@ GitLab REST API 文档说明 Web 登录 Session 可用于认证，实际自建�
 | 当前 MR 变更文件 | /projects/:id/merge_requests/:iid/diffs |
 | 完整文件原文 | /projects/:id/repository/files/:file_path/raw?ref=:sha |
 
-文件列表处理分页及 GitLab diff 限制；历史版本使用对应版本数据，不直接套用当前最新 diff 列表。若服务器截断或不支持完整列表，显示不完整提示，不无限重试。
+普通最新 MR 从 `detail.diff_refs` 读取 `base_sha` 和 `head_sha`。页面已选定历史版本时，使用版本 ID 请求 `base_commit_sha` 和 `head_commit_sha`。若页面的版本信息与最新详情冲突，使用已选定版本或原生精确 SHA。历史互比、单提交、Merge Head 和 Context Commits 只采用能证明当前比较的原生信息。无法确认两端时提示用户。
+
+REST 不可用时，先读取匹配当前比较的原生页面版本信息，再使用原生 Diff 文件的精确 SHA。原生列表截断时显示不完整提示。普通 MR 的旧版从目标项目读取 `old_path`，新版在 Fork MR 中优先从源项目读取 `new_path`。每个项目优先使用 API Raw，再尝试同源原生 Raw。切换项目或接口时保留同一 SHA 和路径。
 
 ### 7.4 地址识别
 
@@ -462,17 +465,20 @@ GM_setValue('gir.settings', settings);
 | 情况 | 处理 |
 |---|---|
 | DOM 变化 | 禁用受影响增强功能并保留原生页面 |
-| 401 / 登录跳转 | 提示登录失效 |
+| 401 / 登录跳转 | 提示接口需要登录或响应跳转 |
 | 403 | 权限不足 |
 | 404 | 文件、版本不可用或无权限 |
 | 429 | 提示受限，尊重 Retry-After，避免连续重试 |
-| 5xx / 网络异常 | 明确错误及手动重试 |
+| 5xx / 网络异常 | 文件接口可尝试同源 Raw，全部失败时显示错误并允许重试 |
+| JSON 响应异常或接口不可用 | 尝试可确认版本的原生来源，仍失败时提示格式、接口或版本问题 |
 | 文件读取失败 | 原生查看入口 |
 | 高亮失败 | 纯文本 |
 | 比较 SHA 不明确 | 禁止显示可能错误的新旧代码 |
 | 文件列表截断 | 明确提示不完整 |
 | 初始化失败 | 自动清理并恢复原生布局 |
 | 更新后不兼容 | 可退出/禁用脚本，原生页面仍可用 |
+
+浏览器 Console 记录请求路径、状态、比较版本、SHA 和采用的数据来源。日志不包含请求查询串、响应正文、Cookie 或 Token。
 
 ## 15. 安全与隐私
 

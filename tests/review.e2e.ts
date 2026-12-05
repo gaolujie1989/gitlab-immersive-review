@@ -5,6 +5,10 @@ const origin = 'https://git.example';
 const merge = '/gitlab/group/repo/-/merge_requests/7';
 const base = 'a'.repeat(40);
 const head = 'b'.repeat(40);
+const start = 'c'.repeat(40);
+const historicalHead = 'd'.repeat(40);
+const api = '/gitlab/api/v4/projects/';
+const detailPath = api + 'group%2Frepo/merge_requests/7';
 const bundle = readFileSync('dist/gitlab-review.user.js', 'utf8');
 interface DiffRow {
   file_hash: string;
@@ -27,12 +31,13 @@ const rows: DiffRow[] = [
 const app = {
   mr_path: merge, diff_files_endpoint: merge + '/diff_files_metadata?diff_id=21',
   diff_view_type: 'inline', source_project_default_url: origin + '/gitlab/group/repo.git',
-  versions: { source_versions: [{ id: 21, base_sha: base, head_sha: head, selected: true }],
+  versions: { source_versions: [{ id: 21, base_sha: base, head_sha: head, selected: true, latest: true }],
     target_versions: [{ id: 21, selected: true, is_base: true }] },
 };
 
 async function setup(page: Page, search = '', options: {
   truncated?: boolean; classic?: boolean; nativeRefs?: boolean; files?: DiffRow[];
+  minimal?: boolean; rapidApp?: object; fork?: boolean;
 } = {}) {
   const changedFiles = options.files ?? rows;
   const requests: string[] = [];
@@ -51,13 +56,15 @@ async function setup(page: Page, search = '', options: {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
     requests.push(url.pathname);
-    const nativeRefs = { base_sha: base, head_sha: head };
+    const nativeRefs = { base_sha: base, head_sha: head, start_sha: start };
     if (url.pathname === merge + '/diffs' || url.pathname === merge) {
       const root = options.classic
         ? '<div id="diffs" class="diffs tab-pane">' + (options.nativeRefs
           ? '<div id="js-diffs-app" data-endpoint-batch="' + merge + '/diffs_batch.json?diff_head=true"></div>'
           : '')
-        : '<article class="rd-app" data-rapid-diffs data-app-data=\'' + JSON.stringify(options.nativeRefs ? { ...app, mr_path: undefined, versions: undefined } : app) + '\'>';
+        : '<article class="rd-app" data-rapid-diffs data-app-data=\'' + JSON.stringify(options.rapidApp ??
+          (options.nativeRefs || options.minimal ? { ...app, mr_path: undefined, versions: undefined,
+            diff_files_endpoint: merge + '/diff_files_metadata' + search } : app)) + '\'>';
       const files = changedFiles.map((file) => {
         const open = options.classic
           ? '<div class="diff-file" id="' + file.file_hash + '" data-path="' + file.new_path + '">'
@@ -87,22 +94,25 @@ async function setup(page: Page, search = '', options: {
         </script></body></html>` });
     } else if (url.pathname.endsWith('/diff_files_metadata') || url.pathname.endsWith('/diffs_metadata.json')) {
       await route.fulfill({ json: { diff_files: changedFiles, real_size: options.truncated ? '1000+' : changedFiles.length,
-        context_commits: [], merge_request_diff: { version_path: merge + '/diffs?diff_id=21' } } });
+        context_commits: [], ...(options.minimal ? {} : { merge_request_diff: { version_path: merge + '/diffs?diff_id=21' } }) } });
     } else if (url.pathname.endsWith('/diffs_batch.json')) {
       await route.fulfill(options.nativeRefs ? { json: { diff_files: [{ ...rows[0], diff_refs: nativeRefs }] } }
         : { status: 404, json: {} });
     } else if (options.nativeRefs && url.pathname.includes('/api/v4/')) {
       await route.fulfill({ status: 401, json: {} });
     } else if (url.pathname.endsWith('/versions/21')) {
-      await route.fulfill({ json: { id: 21, state: 'collected', base_commit_sha: base, head_commit_sha: head } });
-    } else if (url.pathname.includes('/-/raw/')) {
-      const isOld = url.pathname.includes(base);
-      if (url.pathname.endsWith('/old.ts')) await new Promise((resolve) => setTimeout(resolve, 250));
+      await route.fulfill({ json: { id: 21, state: 'collected', base_commit_sha: base,
+        start_commit_sha: start, head_commit_sha: historicalHead } });
+    } else if (url.pathname.includes('/-/raw/') || url.pathname.endsWith('/raw')) {
+      const isOld = url.pathname.includes(base) || url.searchParams.get('ref') === base;
+      if (url.pathname.endsWith('/old.ts') || url.pathname.endsWith('%2Fold.ts/raw')) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
       await route.fulfill({ contentType: 'text/plain', body: isOld
         ? 'const value = "<script>alert(1)</script>";\n  // old\n'
         : 'const value = 2;\n  // new\n' });
     } else {
-      await route.fulfill({ json: { target_project_id: 15, source_project_id: 15 } });
+      await route.fulfill({ json: { target_project_id: 15, source_project_id: options.fork ? 16 : 15, diff_refs: nativeRefs } });
     }
   });
   await page.goto(origin + merge + '/diffs' + search);
@@ -151,9 +161,9 @@ test('source modes use immutable revisions and support portrait, special states,
   await page.getByRole('button', { name: '旧版' }).click();
   await page.getByRole('button', { name: '新版' }).click();
   await expect(page.locator('.gir-source')).toContainText('// new');
-  expect(requests).toContain('/gitlab/group/repo/-/raw/' + base + '/src/a.ts');
-  expect(requests).toContain('/gitlab/group/repo/-/raw/' + head + '/src/add.ts');
-  expect(requests).toContain('/gitlab/group/repo/-/raw/' + head + '/src/new.ts');
+  expect(requests).toContain(api + '15/repository/files/src%2Fa.ts/raw');
+  expect(requests).toContain(api + '15/repository/files/src%2Fadd.ts/raw');
+  expect(requests).toContain(api + '15/repository/files/src%2Fnew.ts/raw');
   await page.getByRole('button', { name: '阅读设置' }).click();
   await page.getByLabel('自动换行').check();
   await page.getByLabel('行号').uncheck();
@@ -171,20 +181,137 @@ test('source modes use immutable revisions and support portrait, special states,
   });
 });
 
-test('classic historical version resolves through its pinned version endpoint', async ({ page }) => {
-  const requests = await setup(page, '?diff_id=21', { classic: true });
+for (const classic of [true, false]) {
+  const layout = classic ? 'Classic' : 'Rapid';
+  test(layout + ' latest MR uses detail diff_refs with sparse native metadata', async ({ page }) => {
+    const requests = await setup(page, '', { classic, minimal: true, fork: true });
+    await page.getByRole('button', { name: '沉浸阅读' }).click();
+    const before = page.waitForRequest((request) => request.url().includes('/repository/files/'));
+    await page.getByRole('button', { name: '旧版' }).click();
+    expect((await before).url()).toBe(origin + api + '15/repository/files/src%2Fa.ts/raw?ref=' + base + '&lfs=false');
+    await expect(page.locator('.gir-source')).toContainText('// old');
+    const after = page.waitForRequest((request) => request.url().includes('/repository/files/'));
+    await page.getByRole('button', { name: '新版' }).click();
+    expect((await after).url()).toBe(origin + api + '16/repository/files/src%2Fa.ts/raw?ref=' + head + '&lfs=false');
+    await expect(page.locator('.gir-source')).toContainText('// new');
+    expect(requests.some((path) => path.includes('/versions/') || path.includes('/diffs_batch'))).toBe(false);
+  });
+
+  test(layout + ' historical version uses its own REST SHAs', async ({ page }) => {
+    const requests = await setup(page, '?diff_id=21', { classic, minimal: true });
+    await page.getByRole('button', { name: '沉浸阅读' }).click();
+    await page.getByRole('button', { name: '旧版' }).click();
+    await expect(page.locator('.gir-source')).toContainText('// old');
+    const after = page.waitForRequest((request) => request.url().includes('/repository/files/'));
+    await page.getByRole('button', { name: '新版' }).click();
+    expect(new URL((await after).url()).searchParams.get('ref')).toBe(historicalHead);
+    await expect(page.locator('.gir-source')).toContainText('// new');
+    expect(requests).toContain(detailPath + '/versions/21');
+  });
+}
+
+test('Rapid uses the native refs for a confirmed cross-version comparison', async ({ page }) => {
+  const search = '?diff_id=21&start_sha=' + base;
+  const requests = await setup(page, search, { nativeRefs: true, rapidApp: {
+    ...app, diff_files_endpoint: merge + '/diff_files_metadata' + search,
+    versions: { source_versions: app.versions.source_versions, target_versions: [{ selected: true, is_base: false }] },
+  } });
+  const before = page.waitForRequest('**/-/raw/' + base + '/src/a.ts?lfs=false');
   await page.getByRole('button', { name: '沉浸阅读' }).click();
   await page.getByRole('button', { name: '旧版' }).click();
   await expect(page.locator('.gir-source')).toContainText('// old');
-  expect(requests).toContain('/gitlab/api/v4/projects/group%2Frepo/merge_requests/7/versions/21');
+  await before;
+  expect(requests.some((path) => path.includes('/versions/'))).toBe(false);
 });
 
-test('ambiguous comparisons avoid raw reads and client navigation removes the reader', async ({ page }) => {
-  const requests = await setup(page, '?start_sha=' + base, { nativeRefs: true });
+test('Merge Head with no native refs never uses the latest regular MR revisions', async ({ page }) => {
+  await setup(page, '', { rapidApp: { ...app, versions: {
+    ...app.versions, target_versions: [{ selected: true, is_merge_head: true }],
+  } } });
+  const files: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/raw')) files.push(request.url());
+  });
+  await page.getByRole('button', { name: '沉浸阅读' }).click();
+  await page.getByRole('button', { name: '新版' }).click();
+  await expect(page.getByText('当前比较方式暂不支持完整代码')).toBeVisible();
+  expect(files).toEqual([]);
+});
+
+test('reports an incompatible detail response when the page provides no revisions', async ({ page }) => {
+  await setup(page, '', { minimal: true });
+  await page.route(origin + detailPath, (route) => route.fulfill({ json: [] }));
+  await page.getByRole('button', { name: '沉浸阅读' }).click();
+  await page.getByRole('button', { name: '旧版' }).click();
+  await expect(page.getByText('GitLab 接口返回的数据格式不兼容')).toBeVisible();
+});
+
+test('reports missing SHAs when the detail API has not prepared diff refs', async ({ page }) => {
+  await setup(page, '', { minimal: true });
+  await page.route(origin + detailPath, (route) => route.fulfill({ json: { diff_refs: {} } }));
   await page.getByRole('button', { name: '沉浸阅读' }).click();
   await page.getByRole('button', { name: '旧版' }).click();
   await expect(page.getByText('无法确认当前比较版本的提交 SHA。')).toBeVisible();
-  expect(requests.filter((url) => url.includes('/-/raw/'))).toEqual([]);
+});
+
+test('a redirected raw API can fall back to the same-origin native raw URL', async ({ page }) => {
+  await setup(page);
+  const outbound: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).origin !== origin) outbound.push(request.url());
+  });
+  await page.route('**/repository/files/**', (route) => route.fulfill({
+    status: 302, headers: { location: 'https://external.example/sign-in' },
+  }));
+  const native = page.waitForRequest('**/-/raw/' + base + '/src/a.ts?lfs=false');
+  await page.getByRole('button', { name: '沉浸阅读' }).click();
+  await page.getByRole('button', { name: '旧版' }).click();
+  await expect(page.locator('.gir-source')).toContainText('// old');
+  await native;
+  expect(outbound).toEqual([]);
+});
+
+test('shows a file permission error after both raw endpoints fail', async ({ page }) => {
+  await setup(page);
+  await page.route('**/repository/files/**', (route) => route.fulfill({ status: 403 }));
+  await page.route('**/-/raw/**', (route) => route.fulfill({ status: 404 }));
+  await page.getByRole('button', { name: '沉浸阅读' }).click();
+  await page.getByRole('button', { name: '新版' }).click();
+  await expect(page.getByText('当前 GitLab 账号无权读取此资源')).toBeVisible();
+  await expect(page.getByRole('button', { name: '重试' })).toBeVisible();
+});
+
+test('a slow previous file cannot override the next file or a different reading mode', async ({ page }) => {
+  await setup(page);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/repository/files/src%2Fa.ts/raw?*', async (route) => {
+    await pending;
+    await route.fulfill({ contentType: 'text/plain', body: 'stale file' });
+  });
+  try {
+    const slow = page.waitForRequest('**/repository/files/src%2Fa.ts/raw?*');
+    await page.getByRole('button', { name: '沉浸阅读' }).click();
+    await page.getByRole('button', { name: '旧版' }).click();
+    await slow;
+    await page.getByRole('button', { name: '下一个文件' }).click();
+    await expect(page.getByText('新增文件没有旧版。')).toBeVisible();
+    await page.getByRole('button', { name: '新版' }).click();
+    await expect(page.locator('.gir-source')).toContainText('// new');
+    await page.getByRole('button', { name: '合并' }).click();
+  } finally {
+    release();
+  }
+  await expect(page.locator('.gir-shell')).toHaveAttribute('data-surface', 'native');
+  await expect(page.getByText('stale file')).toHaveCount(0);
+});
+
+test('ambiguous comparisons avoid raw reads and client navigation removes the reader', async ({ page }) => {
+  const requests = await setup(page, '?start_sha=' + start, { nativeRefs: true });
+  await page.getByRole('button', { name: '沉浸阅读' }).click();
+  await page.getByRole('button', { name: '旧版' }).click();
+  await expect(page.getByText('当前比较方式暂不支持完整代码')).toBeVisible();
+  expect(requests.filter((url) => url.includes('/-/raw/') || url.includes('/repository/files/'))).toEqual([]);
   await page.evaluate((route) => history.pushState({}, '', route), merge);
   await expect(page.locator('.gir-shell, .gir-entry')).toHaveCount(0);
 });
